@@ -13,6 +13,7 @@ Video tools for Claude Code.
 | [Chatterbox](https://github.com/resemble-ai/chatterbox) text to speech | `tools/chatterbox` (submodule) | MIT |
 | [manimgl](https://github.com/3b1b/manim) math animation | `tools/manimgl/` | MIT |
 | [GSAP](https://gsap.com) animation library | `package.json` | GSAP Standard License |
+| [First Take](director/README.md), a 3D directing and animation program | `director/` | See [credits](director/CREDITS.md) |
 | [Remotion](https://www.remotion.dev) blank video project | `my-video/` | Remotion License (free for teams of up to 3) |
 
 ## Use it in another Claude conversation
@@ -35,6 +36,7 @@ This installs everything in the table. To install only some, name them, for exam
 
 | Tool | Command |
 |---|---|
+| First Take | `cd director && npm start` |
 | Remotion preview | `cd my-video && npm run dev` |
 | manimgl example | `cd tools/manimgl && .venv/bin/manimgl first_scene.py SquareToCircle` |
 | Chatterbox | `tools/chatterbox/.venv/bin/python your_script.py` |
