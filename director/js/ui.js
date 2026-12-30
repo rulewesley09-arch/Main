@@ -13,7 +13,7 @@ export function h(tag, props = {}, ...kids) {
 }
 const svg = (d, s = 18) => { const t = document.createElement('template'); t.innerHTML = `<svg width="${s}" height="${s}" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`; return t.content.firstChild; };
 const IC = { undo: '<path d="M7 3 3 7l4 4M3 7h7.5a4 4 0 0 1 0 8H7"/>', redo: '<path d="m11 3 4 4-4 4M15 7H7.500a4 4 0 0 0 0 8H11"/>', play: '<path d="M5 3v12l10-6z" fill="currentColor"/>', pause: '<path d="M6 3v12M12 3v12" stroke-width="3"/>', start: '<path d="M4 3v12M14 3 7 9l7 6z" fill="currentColor"/>', loop: '<path d="M3 8a4 4 0 0 1 4-4h8m-3-3 3 3-3 3M15 10a4 4 0 0 1-4 4H3m3 3-3-3 3-3"/>', plus: '<path d="M9 4v10M4 9h10"/>', minus: '<path d="M4 9h10"/>', cam: '<rect x="2" y="6" width="9" height="8" rx="1"/><path d="m11 9 5-3v8l-5-3"/>', light: '<circle cx="9" cy="7" r="4"/><path d="M7 14h4M8 16.500h2"/>', cube: '<path d="M9 2 3 5v8l6 3 6-3V5zM3 5l6 3 6-3M9 8v8"/>' };
-const thumb = d => d.kind === 'light' || d.shape || d.mine || d.kind === 'camera' ? h('span.g', {}, svg(IC[d.kind === 'light' ? 'light' : d.kind === 'camera' ? 'cam' : 'cube'], 30)) : h('img', { src: `assets/thumbs/${d.id}.webp`, alt: '', loading: 'lazy', draggable: false });
+const thumb = d => d.kind === 'light' || d.shape || d.mine || d.kind === 'camera' ? h('span.g', {}, svg(IC[d.kind === 'light' ? 'light' : d.kind === 'camera' ? 'cam' : 'cube'], 30)) : h('img', { src: window.THUMBS?.[d.id] || `assets/thumbs/${d.id}.webp`, alt: '', loading: 'lazy', draggable: false });
 const pretty = c => c.replace(/ \(.*\)$/, '').replace(/^.*?[_|]/, m => m.length > 14 ? '' : m).replace(/_/g, ' ');
 
 export function buildUI(app) {
