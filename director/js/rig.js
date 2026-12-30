@@ -6,7 +6,7 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { byId, STYLES, LOOPS, FULLBODY, MOODS } from './catalog.js';
 import { clamp, lerp, smooth, wrap } from './motion.js';
 
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
+const loader = new GLTFLoader().register(p => (p.textureLoader = new THREE.TextureLoader(p.options.manager), { name: 'plain-images' })).setMeshoptDecoder(MeshoptDecoder), V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
 // a hosted copy may carry its models packed inside scripts (see tools/build-page.mjs)
 const open = async (base, file) => globalThis.PACK ? loader.parseAsync(await globalThis.PACK(file), '') : loader.loadAsync(base + file);
 const FPS = 30, UP = new THREE.Vector3(0, 1, 0), FWD = new THREE.Vector3(0, 0, 1);
