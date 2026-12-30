@@ -7,6 +7,8 @@ import { byId, STYLES, LOOPS, FULLBODY, MOODS } from './catalog.js';
 import { clamp, lerp, smooth, wrap } from './motion.js';
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
+// a hosted copy may carry its models packed inside scripts (see tools/build-page.mjs)
+const open = async (base, file) => globalThis.PACK ? loader.parseAsync(await globalThis.PACK(file), '') : loader.loadAsync(base + file);
 const FPS = 30, UP = new THREE.Vector3(0, 1, 0), FWD = new THREE.Vector3(0, 0, 1);
 const LOWER = /^(Hips|(Left|Right)(UpLeg|Leg|Foot|ToeBase))$/;
 
@@ -20,7 +22,7 @@ export const canon = n => UE[n.toLowerCase()] || n.replace(/^mixamorig\d*:?_?/i,
 
 let library = null;                        // the shared moves: {rest world rotations, hip height, clips by name}
 export async function loadLibrary(base) {
-  const g = await loader.loadAsync(base + 'people/clips.glb'); g.scene.updateMatrixWorld(true);
+  const g = await open(base, 'people/clips.glb'); g.scene.updateMatrixWorld(true);
   const bones = []; g.scene.traverse(o => bones.push(o));
   const rest = new Map(bones.map(b => [b.name, { q: b.getWorldQuaternion(Q()), p: b.getWorldPosition(V()), lq: b.quaternion.clone(), parent: b.parent?.name }]));
   library = { rest, order: bones.map(b => b.name).filter(n => rest.has(n)), clips: new Map(g.animations.map(a => [a.name, a])), hip: rest.get('Hips').p, src: new Map() };
@@ -50,7 +52,7 @@ export class Model {
   static cache = new Map();
   static load(def, base) {
     let p = Model.cache.get(def.id);
-    if (!p) { p = (def.data ? loader.parseAsync(def.data, '') : loader.loadAsync(base + def.file)).then(g => new Model(def, g)); Model.cache.set(def.id, p); p.catch(() => Model.cache.delete(def.id)); }
+    if (!p) { p = (def.data ? loader.parseAsync(def.data, '') : open(base, def.file)).then(g => new Model(def, g)); Model.cache.set(def.id, p); p.catch(() => Model.cache.delete(def.id)); }
     return p;
   }
   constructor(def, gltf) {
