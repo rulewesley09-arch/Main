@@ -1,0 +1,20 @@
+{
+  "extraKnownMarketplaces": {
+    "humanize": {
+      "source": {
+        "source": "github",
+        "repo": "harshaneel/humanize"
+      }
+    },
+    "sfxwright": {
+      "source": {
+        "source": "github",
+        "repo": "m4bwav/sfxwright"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "humanize@humanize": true,
+    "sfxwright@sfxwright": true
+  }
+}

@@ -1,0 +1,3 @@
+manimgl==1.7.2
+# manimgl 1.7.2 imports pkg_resources, which newer setuptools removed.
+setuptools<81
