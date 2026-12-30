@@ -74,6 +74,7 @@ export class Stage {
   metrics1(v) { return v.model && (v.kind === 'human' || v.kind === 'creature') ? v.model.style(v.e.style).metrics : { walkV: 1.35, runV: 4, walkS: 1.4, runS: 2.8, turn: v.def.fly ? 3 : 9, wheelbase: (v.size?.z || 4) * .6 }; }
   simKind(v) { return v.def.fly ? 'fly' : v.kind === 'vehicle' ? 'wheel' : v.kind === 'human' || v.kind === 'creature' ? 'walk' : 'prop'; }
   bakeOne(v) {
+    this.rev = (this.rev || 0) + 1;                                                // sound listens for this
     if (v.kind === 'camera' || v.kind === 'light' || v.kind === 'prop') { v.bake = null; return; }
     const e = v.e, k = e.keys, prof = this.prof(v); let faceAt = null;
     if (e.face && e.face !== 'move') { const o = this.doc.ents.find(x => x.id === e.face); if (e.face === 'hold') faceAt = t => { const i = findKey(k, t); return k[i].yaw ?? k[0].yaw ?? 0; }; else if (o) { const p = {}, op = this.prof(this.views.get(o.id) || v); faceAt = (t, x, z) => { pathAt(o.keys, t, op, p); const a = p.x - x, b = p.z - z; return a * a + b * b > .02 ? Math.atan2(a, b) : null; }; } }

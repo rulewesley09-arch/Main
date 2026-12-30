@@ -1,12 +1,14 @@
 // Staging: ready-made sets and scenes, camera recipes, and turning plain words into a scene.
 import { byId, CATALOG, ACTIONS, STYLES, MOODS, TIMES, GROUNDS } from './catalog.js';
 import { pathAt, clamp } from './motion.js';
+import { SND, newSound, setAmbience, fitSounds, takes } from './audio.js';
+import { KINDS } from './soundlist.js';
 
 export const TAPE = ['#e8432d', '#2f8fd8', '#f2c230', '#4fae57', '#e07bb0', '#f08a2c', '#8f7bd6', '#35b3a6', '#c9c4b5', '#a4703f'];
 let n = 0; export const uid = () => 'e' + (Date.now() % 1e8).toString(36) + (n++).toString(36);
 const D = Math.PI / 180, ALL_MOVES = Object.values(ACTIONS).flat();
 
-export const blank = () => ({ v: 1, title: 'Untitled scene', dur: 12, aspect: '16:9', env: { time: 'studio', ground: 'studio', fog: .3, exposure: 1 }, ents: [], cuts: [] });
+export const blank = () => ({ v: 1, title: 'Untitled scene', dur: 12, aspect: '16:9', env: { time: 'studio', ground: 'studio', fog: .3, exposure: 1 }, ents: [], cuts: [], sounds: [] });
 export function newEntity(doc, asset, o = {}) {
   const d = byId[asset], used = doc.ents.filter(e => e.color).length, actor = /human|creature|vehicle/.test(d?.kind);
   const same = doc.ents.filter(e => e.asset === asset).length;
@@ -96,9 +98,10 @@ export const GRIP = { held: { p: [0, .09, .03], q: [0, 0, 0, 1] } };
 const num = (v, d, a = -60, b = 60) => Number.isFinite(+v) ? clamp(+v, a, b) : d;
 export function applySpec(doc, s) {
   const refs = new Map(); const find = r => { if (r == null) return null; const k = String(r).toLowerCase(); return refs.get(k) || doc.ents.find(e => e.id === r || e.name.toLowerCase() === k) || doc.ents.find(e => !e.set && e.asset === k); };
-  if (s.title) doc.title = String(s.title).slice(0, 80); if (s.dur) doc.dur = num(s.dur, 12, 2, 180);
+  if (s.title) doc.title = String(s.title).slice(0, 80); if (s.dur) { const was = doc.dur; doc.dur = num(s.dur, 12, 2, 180); fitSounds(doc, was); }
   if (s.set in SETS) dressSet(doc, s.set); if (s.time in TIMES) doc.env.time = s.time; if (s.ground in GROUNDS) doc.env.ground = s.ground; if (s.fog != null) doc.env.fog = num(s.fog, .3, 0, 1); if (s.exposure != null) doc.env.exposure = num(s.exposure, 1, .3, 2.5);
   for (const r of s.remove || []) { const e = find(r); if (e) { doc.ents = doc.ents.filter(x => x !== e); doc.cuts = doc.cuts.filter(c => c.cam !== e.id); } }
+  const amb = s.set in SETS || (s.time || s.ground) && doc.sounds?.some(x => x.set);
   const floor = (x, z) => SETS[doc.set]?.floor?.(x, z) || 0, later = [];
   for (const c of s.cast || []) {
     let e = find(c.ref); const fresh = !e;
@@ -113,12 +116,18 @@ export function applySpec(doc, s) {
     later.push([e, c]);
   }
   for (const [e, c] of later) { if ('look' in c) e.look = find(c.look)?.id || null; if ('face' in c) e.face = c.face === 'move' || c.face === 'hold' ? c.face : find(c.face)?.id || 'move'; if (c.hand) { const h = find(c.hand); if (h) e.attach = { to: h.id, bone: c.left ? 'LeftHand' : 'RightHand', ...grip(e.asset, c.left) }; } }
+  if (amb) setAmbience(doc);
+  if (Array.isArray(s.sounds)) { // {sound: a kind or one exact recording, t, dur, on, vol}
+    const L = [...(doc.sounds || []).filter(x => x.set)], used = {};
+    for (const x of s.sounds.slice(0, 40)) { const k = String(x.sound || ''), T = SND[k] ? [SND[k]] : takes(k); if (!T.length) continue; const r = T[(used[k] = (used[k] ?? -1) + 1) % T.length], on = find(x.on), n = newSound(doc, r.id, num(x.t, 0, 0, doc.dur - .2), { vol: num(x.vol, 1, 0, 2) }); if (on) n.on = on.id; if (x.dur) n.dur = Math.min(num(x.dur, n.dur, .1, 180), r.loop || x.loop ? 180 : r.dur, doc.dur - n.t); if (x.loop) { n.loop = 1; n.dur = Math.min(x.dur ? num(x.dur, 99, .1, 180) : 180, doc.dur - n.t); } L.push(n); } doc.sounds = L;
+  }
   if (s.shots?.length) {
     const old = new Set(doc.cuts.map(c => c.cam)); doc.ents = doc.ents.filter(e => !(e.asset === 'camera' && old.has(e.id))); doc.cuts = [];
     const L = s.shots.map(x => ({ ...x, t: num(x.t, 0, 0, doc.dur) })).sort((a, b) => a.t - b.t);
     L.forEach((x, i) => { const a = find(x.of) || doc.ents.find(e => !e.set && e.color && e.asset !== 'camera'); if (!a) return; const cam = makeShot(doc, x.type in SHOTS ? x.type : 'medium', a, find(x.with), x.t, L[i + 1]?.t ?? doc.dur); doc.cuts.push({ id: uid(), t: i ? x.t : 0, cam: cam.id }); });
   }
   doc.ents.forEach(e => { e.keys = e.keys.filter(k => k.t <= doc.dur + 1e-3); e.blocks?.forEach(b => { b.dur = Math.min(b.dur, Math.max(.3, doc.dur - b.t)); }); }); doc.cuts = doc.cuts.filter(c => c.t < doc.dur);
+  doc.sounds = (doc.sounds || []).filter(x => x.t < doc.dur - .05 && (!x.on || doc.ents.some(e => e.id === x.on))); doc.sounds.forEach(x => { x.dur = Math.min(x.dur, doc.dur - x.t); });
   return doc;
 }
 export function grip(asset, left) {
@@ -133,14 +142,17 @@ export const SCENES = [
     cast: [{ ref: 'd', asset: 'detective', x: 1.2, z: -4.6, facing: 60, look: 'm', style: 'slouch', marks: [{ t: 9.5, x: 3.1, z: -4.5, facing: 90 }], acts: [{ move: 'Look around', t: .4, dur: 4 }, { move: 'Point', t: 11.4, dur: 2.4 }] },
       { ref: 'm', asset: 'mob_boss', x: 13, z: -4.7, facing: -90, look: 'd', marks: [{ t: 9.5, x: 4.9, z: -4.6, facing: -90 }], acts: [{ move: 'Talk with gestures', t: 10, dur: 5.5 }], mood: 'angry' },
       { ref: 'c', asset: 'car_cop', x: -34, z: 1.8, facing: 90, marks: [{ t: 15.5, x: -5, z: 1.8 }] }],
+    sounds: [{ sound: 'siren_2', on: 'c', t: 0, dur: 9, vol: .35 }, { sound: 'dog_4', t: 5.2, vol: .18 }],
     shots: [{ t: 0, type: 'wide', of: 'd' }, { t: 3.6, type: 'close', of: 'd' }, { t: 6, type: 'lead', of: 'm' }, { t: 9.6, type: 'two', of: 'm', with: 'd' }, { t: 12.4, type: 'over', of: 'm', with: 'd' }] },
   { id: 'raptor', title: 'Raptor chase', line: 'An explorer runs for it. The raptor is faster.', dur: 11, set: 'park', time: 'golden', fog: .3,
     cast: [{ ref: 'a', asset: 'adventurer', x: -11, z: 1, facing: 90, pace: 'run', mood: 'scared', marks: [{ t: 3.6, x: 1, z: 0 }, { t: 6.8, x: 11, z: 3.5 }], acts: [{ move: 'Stumble and recover', t: 7.2, dur: 1.6 }] },
       { ref: 'r', asset: 'velociraptor', x: -19, z: 0, facing: 90, pace: 'run', look: 'a', marks: [{ t: 4.2, x: -2.6, z: -.6 }, { t: 7.4, x: 7.4, z: 2.5 }], acts: [{ move: 'Velociraptor_Attack', t: 8, dur: 1.4 }] }],
+    sounds: [{ sound: 'wild_2', on: 'r', t: .6, vol: 1 }, { sound: 'breath_4', on: 'a', t: 2.6, vol: .9 }, { sound: 'breath_4', on: 'a', t: 4.9, vol: .9 }, { sound: 'gasp_4', on: 'a', t: 7.2 }, { sound: 'bear_1', on: 'r', t: 8, vol: 1.4 }],
     shots: [{ t: 0, type: 'chase', of: 'r' }, { t: 2.4, type: 'track', of: 'a' }, { t: 5, type: 'lead', of: 'a' }, { t: 7.2, type: 'low', of: 'r' }] },
   { id: 'livingroom', title: 'Bad news', line: 'One of them has something to say. The other is not ready.', dur: 15, set: 'room', time: 'interior', fog: .15,
     cast: [{ ref: 't', asset: 'teen', x: -.2, z: -1.38, facing: 0, face: 'hold', look: 'b', acts: [{ move: 'Sit idle (chair)', t: 0, dur: 15, end: 1 }], moods: [{ mood: 'sad', t: 8, dur: 7 }] },
       { ref: 'b', asset: 'businesswoman', x: 3.4, z: 2, facing: 210, look: 't', marks: [{ t: 4, x: 1.2, z: .75, facing: 220 }], acts: [{ move: 'Talk with gestures', t: 4.6, dur: 5 }, { move: 'Cry', t: 10.6, dur: 4 }] }],
+    sounds: [{ sound: 'sigh_3', on: 't', t: 8.2, vol: .8 }, { sound: 'cry_3', on: 'b', t: 10.8, dur: 4, vol: .7 }],
     shots: [{ t: 0, type: 'wide', of: 't' }, { t: 4.2, type: 'medium', of: 'b' }, { t: 7.6, type: 'close', of: 't' }, { t: 10.4, type: 'push', of: 'b' }] },
   { id: 'duel', title: 'Duel at sundown', line: 'Two swords, one dusty street.', dur: 12, set: 'desert', time: 'golden', fog: .4,
     cast: [{ ref: 's', asset: 'wasteland_survivor', x: -7, z: -.5, facing: 90, look: 'g', style: 'fight', marks: [{ t: 5.4, x: -.75, z: 0, facing: 90 }], acts: [{ move: 'Sword combo (three cuts)', t: 5.6, dur: 2.6 }, { move: 'Sword block', t: 8.4, dur: 1.2 }] },
@@ -150,12 +162,15 @@ export const SCENES = [
   { id: 'farm', title: 'Farmyard morning', line: 'A horse, a dog, and a very slow start.', dur: 14, set: 'farm', time: 'day', fog: .25,
     cast: [{ ref: 'e', asset: 'elder', x: -4, z: -3, facing: 60, style: 'slouch', look: 'h', marks: [{ t: 6, x: 1, z: -1.6, facing: 80 }], acts: [{ move: 'Wave', t: 7, dur: 3 }] },
       { ref: 'h', asset: 'horse', x: 12, z: -4, facing: -90, marks: [{ t: 8, x: 3.6, z: -1.6, facing: -90 }] }, { ref: 'p', asset: 'pug', x: -6, z: 0, facing: 90, pace: 'run', marks: [{ t: 3, x: 0, z: 1 }, { t: 5, x: 4, z: 1.6 }, { t: 7.5, x: 0, z: .4, facing: 100 }] }, { asset: 'sheep', x: 8, z: -7.5, facing: 200 }, { asset: 'cow', x: -11, z: -5.5, facing: 100, marks: [{ t: 13, x: -7, z: -5.3 }] }],
+    sounds: [{ sound: 'hooves_5', on: 'h', t: .3, dur: 7.6, vol: .9 }, { sound: 'horse_1', on: 'h', t: 8.6 }, { sound: 'dog_6', on: 'p', t: 2.8 }, { sound: 'dog_3', on: 'p', t: 5.2 }, { sound: 'sheep_4', t: 6.6, vol: .3 }, { sound: 'cow_1', t: 11, vol: .6 }],
     shots: [{ t: 0, type: 'wide', of: 'e' }, { t: 4, type: 'track', of: 'p' }, { t: 7.2, type: 'medium', of: 'e' }, { t: 10, type: 'pull', of: 'h' }] },
   { id: 'hall', title: 'Something in the hall', line: 'A torch, a treasure, and far too many legs.', dur: 14, set: 'dungeon', time: 'interior', fog: .55,
     cast: [{ ref: 'x', asset: 'explorer', x: -7.5, z: .4, facing: 90, style: 'slouch', marks: [{ t: 7, x: 1.6, z: -.6, facing: 90 }], moods: [{ mood: 'scared', t: 8, dur: 6 }], acts: [{ move: 'Look around', t: 7, dur: 2 }, { move: 'Stumble and recover', t: 10.4, dur: 1.6 }], look: 's' },
       { ref: 't', asset: 'torch', hand: 'x' }, { ref: 's', asset: 'spider', x: 9, z: 1.4, facing: -100, look: 'x', marks: [{ t: 8, x: 8, z: 1 }, { t: 10.4, x: 3.7, z: -.4 }], acts: [{ move: 'Spider_Attack', t: 11, dur: 2 }] }],
+    sounds: [{ sound: 'fire_3', on: 't', t: 0, vol: .9 }, { sound: 'gasp_2', on: 'x', t: 7.7 }, { sound: 'breath_1', on: 'x', t: 8.3, dur: 5.6, vol: 1 }, { sound: 'snake_1', on: 's', t: 10.9, vol: 1.2 }],
     shots: [{ t: 0, type: 'track', of: 'x' }, { t: 4, type: 'lead', of: 'x' }, { t: 7.4, type: 'close', of: 'x' }, { t: 9.2, type: 'chase', of: 's' }, { t: 11.4, type: 'high', of: 'x' }] },
 ];
+export const HEARD = [[/thunder|storm/, 'storm', 0, .8], [/rain/, 'rain', 0, .9], [/wind|windy|gale/, 'wind', 0, .9], [/crowd|party|market|busy/, 'crowd', 0, .6], [/siren/, 'siren', 1, .5], [/explo|bomb/, 'explosion', 3, 1], [/scream/, 'scream', 3, 1, 1], [/laugh/, 'laugh', 2, .8, 1], [/phone rings|ringing/, 'phone', 1, .8], [/knock/, 'knock', 1, 1], [/applau/, 'applause', 2, .8], [/firework/, 'fireworks', 1, .8], [/church bell|bells/, 'churchbell', 1, .6], [/sea|ocean|beach|waves/, 'waves', 0, .9], [/river|stream/, 'stream', 0, .7], [/bark/, 'dog', 2, .9], [/howl|wolf|wolves/, 'wolf', 2, .6]];
 export const stageScene = s => applySpec(blank(), s);
 
 // ---- plain words to a scene, without any service -------------------------------------------
@@ -186,17 +201,19 @@ export function parseWords(text) {
     cars.forEach((c, i) => Object.assign(c, { x: -22 - i * 9, z: spec.set === 'street' ? 1.8 : 3.5, facing: 90, marks: [{ t: 9 + i, x: 14 - i * 9, z: spec.set === 'street' ? 1.8 : 3.5 }] }));
     const [a, b] = live.length ? live : cars; spec.shots = b ? [{ t: 0, type: 'wide', of: a.ref }, { t: 4, type: 'two', of: a.ref, with: b.ref }, { t: 7.5, type: 'over', of: b.ref, with: a.ref }, { t: 10.5, type: 'close', of: a.ref }] : [{ t: 0, type: 'wide', of: a.ref }, { t: 4.5, type: 'medium', of: a.ref }, { t: 9, type: 'orbit', of: a.ref }];
   }
+  spec.sounds = HEARD.filter(([re]) => re.test(s)).map(([, sound, t, vol, who]) => ({ sound, t, vol, ...(who && cast[0] ? { on: cast[0].ref } : {}) }));
   return spec;
 }
 // what Claude is told, when the page may ask it
 export function claudePrompt(text, doc) {
   const L = k => CATALOG.filter(c => c.kind === k).map(c => c.id + (c.kind === 'creature' ? '' : '')).join(' ');
-  const now = doc && { title: doc.title, dur: doc.dur, set: doc.set, time: doc.env.time, cast: doc.ents.filter(e => !e.set && e.asset !== 'camera').map(e => ({ ref: e.id, asset: e.asset, name: e.name, x: +e.keys[0].x.toFixed(1), z: +e.keys[0].z.toFixed(1), marks: e.keys.slice(1).filter((k, i, a) => !k.r || i === a.length - 1).map(k => ({ t: +k.t.toFixed(1), x: +k.x.toFixed(1), z: +k.z.toFixed(1) })), acts: (e.blocks || []).filter(b => b.type === 'act').map(b => ({ move: b.clip, t: +b.t.toFixed(1), dur: +b.dur.toFixed(1) })) })), shots: doc.cuts.map(c => ({ t: c.t, name: doc.ents.find(e => e.id === c.cam)?.name })) };
-  return `You are the first assistant director in a 3D scene-staging program. ${now ? 'Change the existing scene as the director asks. Return ONLY what changes: put existing people in cast with their exact ref and just the changed fields (marks and acts replace the old lists whole). Leave set out unless the place changes. Include shots only if the shots should change (they replace all old ones).' : 'Stage a new scene from the director\'s words.'}
+  const now = doc && { sounds: (doc.sounds || []).filter(x => !x.set).map(x => ({ sound: x.snd, t: +x.t.toFixed(1), ...(x.on ? { on: x.on } : {}) })), title: doc.title, dur: doc.dur, set: doc.set, time: doc.env.time, cast: doc.ents.filter(e => !e.set && e.asset !== 'camera').map(e => ({ ref: e.id, asset: e.asset, name: e.name, x: +e.keys[0].x.toFixed(1), z: +e.keys[0].z.toFixed(1), marks: e.keys.slice(1).filter((k, i, a) => !k.r || i === a.length - 1).map(k => ({ t: +k.t.toFixed(1), x: +k.x.toFixed(1), z: +k.z.toFixed(1) })), acts: (e.blocks || []).filter(b => b.type === 'act').map(b => ({ move: b.clip, t: +b.t.toFixed(1), dur: +b.dur.toFixed(1) })) })), shots: doc.cuts.map(c => ({ t: c.t, name: doc.ents.find(e => e.id === c.cam)?.name })) };
+  return `You are the first assistant director in a 3D scene-staging program. ${now ? 'Change the existing scene as the director asks. Return ONLY what changes: put existing people in cast with their exact ref and just the changed fields (marks and acts replace the old lists whole). Leave set out unless the place changes. Include shots only if the shots should change (they replace all old ones). The same goes for sounds.' : 'Stage a new scene from the director\'s words.'}
 Answer with one JSON object:
 {"title":str,"dur":seconds 4-60,"set":one of ${Object.keys(SETS).join('|')},"time":${Object.keys(TIMES).join('|')},"ground":${Object.keys(GROUNDS).join('|')},"fog":0-1,"remove":[ref],
 "cast":[{"ref":short id,"asset":id,"name":str,"x":m,"z":m,"facing":deg,"look":ref,"face":"move"|"hold"|ref,"pace":"walk"|"run","style":${Object.keys(STYLES).join('|')},"mood":${Object.keys(MOODS).join('|')},"marks":[{"t":s,"x":m,"z":m,"facing":deg}],"acts":[{"move":exact name,"t":s,"dur":s}],"moods":[{"mood":str,"t":s,"dur":s}],"hand":ref of the person holding this prop}],
-"shots":[{"t":s,"type":${Object.keys(SHOTS).join('|')},"of":ref,"with":ref}]}
+"shots":[{"t":s,"type":${Object.keys(SHOTS).join('|')},"of":ref,"with":ref}],
+"sounds":[{"sound":kind,"t":s,"dur":s,"on":ref it comes from (leave out for everywhere),"vol":0-1.5}]}
 Space: metres. The clear stage is x -10..10, z -3..5; scenery stands behind it at negative z; cameras look from +z. facing 0 = toward +z (camera), 90 = toward +x. In "street" the road runs along x at z -3..3 and people stand on the pavement at z -5. In "room" stay within x -4..4, z -.2..3; the sofa is at x -.2 z -1.4 facing 0.
 marks = "be at this place at this time"; they walk about 1.35 m/s, run about 4, and set off in time to arrive. People who talk stand 1.2 to 1.8 m apart, facing each other, with look set. Start the first shot at t 0, cut every 2.5 to 5 s, begin wide.
 People: ${L('human')}
@@ -204,6 +221,7 @@ Creatures: ${L('creature')}
 Vehicles: ${L('vehicle')}
 Props (small extra items only, the set is already dressed): ${CATALOG.filter(c => c.kind === 'prop' && /Objects|Hand|Furn/.test(c.group)).map(c => c.id).join(' ')}
 Moves for people: ${ALL_MOVES.join('; ')}
+Sounds (real recordings; footsteps, blows, gunshots, falls, engines and the background of each set are already automatic, so add only what the scene needs beyond those; no music exists): ${Object.keys(KINDS).filter(k => !/^step.*1$/.test(k)).join(' ')}
 ${now ? 'Scene now: ' + JSON.stringify(now) : ''}
 The director says: ${JSON.stringify(text)}`;
 }

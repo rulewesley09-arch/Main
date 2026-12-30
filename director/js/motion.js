@@ -90,7 +90,7 @@ export class Sim {
       else if (f.st > 0) {                 // a small step back under the body
         f.st -= dt / .27; const u = clamp(1 - f.st), g = 1 - smooth(u); ox = f.ox * g; oz = f.oz * g; oa = f.oa * g; h = Math.sin(Math.PI * u) * f.h; if (f.st <= 0) { f.st = 0; f.on = 0; h = 0; }
       } else if (P.on || stand) {
-        if (!f.on) { f.on = 1; f.x = X + ox; f.z = Z + oz; f.a = s.yaw + oa; }
+        if (!f.on) { if (!f.seen) f.seen = 1; else this.onstep?.(i, X + ox, Z + oz, s); f.on = 1; f.x = X + ox; f.z = Z + oz; f.a = s.yaw + oa; }
         ox = f.x - X; oz = f.z - Z; oa = wrap(f.a - s.yaw); const d = Math.hypot(ox, oz), lim = d > max ? max / d : 1;
         if (lim < 1) { ox *= lim; oz *= lim; f.x = X + ox; f.z = Z + oz; } if (Math.abs(oa) > .9) { oa = clamp(oa, -.9, .9); f.a = s.yaw + oa; }
         if (stand && !o.st && (d > .06 * k || Math.abs(oa) > .4)) { const e = s['f' + (1 - i) + 'x'], g = s['f' + (1 - i) + 'z']; if (!o.on || d >= Math.hypot(e, g) - .02 || Math.abs(oa) > .4) { f.st = 1; f.ox = ox; f.oz = oz; f.oa = oa; f.h = clamp(d * .3 / k + Math.abs(oa) * .05, .025, .07) * k; } }
@@ -148,12 +148,12 @@ export function bake(keys, dur, { kind, metrics, prof, faceAt }) {
   const n = Math.ceil(dur * SR) + 1, out = new Float32Array(n * NCH), sim = new Sim(kind, metrics), p = {};
   pathAt(keys, 0, prof, p); if (p.yaw == null) p.yaw = keys[0].yaw ?? 0;
   if (faceAt) { const f = faceAt(0, p.x, p.z); if (f != null) p.yaw = f; }
-  sim.reset(p); sim.write(out, 0);
+  const steps = []; sim.reset(p); sim.write(out, 0);
   for (let i = 1; i < n; i++) {
-    const t = i / SR; pathAt(keys, t, prof, p); p.face = faceAt ? faceAt(t, p.x, p.z) : null;
+    const t = i / SR; sim.onstep = (n, x, z, s) => steps.push({ t, n: steps.length, x, y: p.y, z, v: s.v, land: s.land }); pathAt(keys, t, prof, p); p.face = faceAt ? faceAt(t, p.x, p.z) : null;
     sim.step(1 / SR, p); sim.write(out, i);
   }
-  return { data: out, n };
+  return { data: out, n, steps };
 }
 const ANG = { yaw: 1 };
 export function sampleBake(b, t, o = {}) {

@@ -8,12 +8,13 @@ import { Puppet, pathAt, setMark, writeTake, findKey, clamp, wrap, smooth, trave
 import { blank, newEntity, uid, SCENES, stageScene, applySpec, parseWords, claudePrompt, makeShot, grip } from './staging.js';
 import { buildUI } from './ui.js';
 import { loadMine } from './files.js';
+import { Sound, SND, newSound, setAmbience } from './audio.js';
 
 const $ = s => document.querySelector(s), V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), UP = V(0, 1, 0);
 export const app = window.firstTake = {
   doc: blank(), t: 0, playing: false, sel: null, item: null, view: 'stage', tool: 'move', armed: false, pace: 'auto', undo: [], redo: [], puppets: new Map(), rec: null, loop: false, sharp: 2,
 };
-const canvas = $('#gl'), view = $('#view'); let stage, ui, gizmo, orbit = { target: V(0, 1, 0), th: .5, ph: 1.18, r: 11 }, keys = new Set(), W = 1, H = 1;
+const canvas = $('#gl'), view = $('#view'); let stage, ui, gizmo, ear, orbit = { target: V(0, 1, 0), th: .5, ph: 1.18, r: 11 }, keys = new Set(), W = 1, H = 1;
 export const ent = id => app.doc.ents.find(e => e.id === id), sel = () => ent(app.sel), viewOf = id => stage.views.get(id);
 const kindOf = e => byId[e?.asset]?.kind, isActor = e => /human|creature|vehicle/.test(kindOf(e));
 
@@ -21,7 +22,7 @@ const kindOf = e => byId[e?.asset]?.kind, isActor = e => /human|creature|vehicle
 let last = '';
 const snap = () => JSON.stringify(app.doc);
 app.commit = () => { app.wake?.(); const s = snap(); if (s === last) return; app.undo.push(last); if (app.undo.length > 80) app.undo.shift(); app.redo.length = 0; last = s; app.changed(); };
-app.changed = () => { stage.sync(app.doc); save(); ui.refresh(); };
+app.changed = () => { stage.sync(app.doc); ear?.touch(); save(); ui.refresh(); };
 const step = (a, b) => { if (!a.length) return; app.drop(); b.push(last); last = a.pop(); app.doc = JSON.parse(last); if (!ent(app.sel)) app.sel = null; app.item = null; app.t = Math.min(app.t, app.doc.dur); app.changed(); attachGizmo(); };
 app.back = () => step(app.undo, app.redo); app.forward = () => step(app.redo, app.undo);
 let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem('firsttake.now', last); } catch { } }, 400); };
@@ -31,14 +32,14 @@ app.toast = m => { const e = $('#toast'); e.textContent = m; e.classList.add('on
 app.edit = (fn, id = app.sel) => { const e = ent(id); if (!e) return; fn(e); app.commit(); };
 app.preview = (fn, id = app.sel) => { const e = ent(id), v = viewOf(id); if (!e || !v) return; fn(e); stage.dress(v); stage.bakeOne(v); };
 app.remove = () => {
-  const e = sel(), it = app.item; if (!e && !it) return;
+  const e = sel(), it = app.item; if (!e && !it) return; if (it?.kind === 'sound') app.doc.sounds = app.doc.sounds.filter(s => s.id !== it.id); else
   if (it?.kind === 'cut') app.doc.cuts = app.doc.cuts.filter(c => c.id !== it.id); else if (it?.kind === 'block') e.blocks = e.blocks.filter(b => b.id !== it.id);
   else if (it?.kind === 'key') { if (e.keys.length > 1) { const k = e.keys[it.i]; e.keys = k.r != null ? e.keys.filter(x => x.r !== k.r) : e.keys.filter(x => x !== k); if (!e.keys.length) e.keys = [{ ...k, r: undefined, a: undefined, t: 0 }]; e.keys[0].t = 0; } }
-  else { app.doc.ents = app.doc.ents.filter(x => x !== e); app.doc.cuts = app.doc.cuts.filter(c => c.cam !== e.id); for (const o of app.doc.ents) { if (o.look === e.id) o.look = null; if (o.face === e.id) o.face = 'move'; if (o.attach?.to === e.id) delete o.attach; if (o.aim === e.id) { freezeAim(o); } if (o.ride === e.id) delete o.ride; } app.sel = null; }
+  else { app.doc.ents = app.doc.ents.filter(x => x !== e); app.doc.cuts = app.doc.cuts.filter(c => c.cam !== e.id); for (const o of app.doc.ents) { if (o.look === e.id) o.look = null; if (o.face === e.id) o.face = 'move'; if (o.attach?.to === e.id) delete o.attach; if (o.aim === e.id) { freezeAim(o); } if (o.ride === e.id) delete o.ride; } app.doc.sounds = app.doc.sounds?.filter(s => s.on !== e.id); app.sel = null; }
   app.item = null; app.commit(); attachGizmo();
 };
 const freezeAim = o => { const v = viewOf(o.id); if (v) o.keys.forEach(k => k.q ??= v.st.q.toArray()); delete o.aim; };
-app.duplicate = () => { const e = sel(); if (!e) return; const c = JSON.parse(JSON.stringify(e)); c.id = uid(); c.name += ' copy'; delete c.set; c.keys.forEach(k => { k.x += .9; k.z += .4; }); c.blocks?.forEach(b => b.id = uid()); app.doc.ents.push(c); app.sel = c.id; app.commit(); attachGizmo(); };
+app.duplicate = () => { if (app.item?.kind === 'sound') { const s = app.sound(); if (s) app.addSound(s.snd, { ...s, t: Math.min(s.t + s.dur, app.doc.dur - .2) }); return; } const e = sel(); if (!e) return; const c = JSON.parse(JSON.stringify(e)); c.id = uid(); c.name += ' copy'; delete c.set; c.keys.forEach(k => { k.x += .9; k.z += .4; }); c.blocks?.forEach(b => b.id = uid()); app.doc.ents.push(c); app.sel = c.id; app.commit(); attachGizmo(); };
 app.add = (asset, p) => {
   const d = byId[asset], s = ent(app.sel); let o = {};
   if (d.held && s && kindOf(s) === 'human' && !p) o.attach = { to: s.id, bone: 'RightHand', ...grip(asset) };
@@ -47,6 +48,11 @@ app.add = (asset, p) => {
   if (o.attach) app.toast(`${e.name} is in ${s.name}'s right hand`); return e;
 };
 const clearSpot = (c, d) => { for (let i = 0; i < 40; i++) { const a = i * 2.4, r = .55 * Math.sqrt(i) * Math.max(1, (d.l || d.h || 1) * .5), p = V(c.x + Math.sin(a) * r, 0, c.z + Math.cos(a) * r); if (![...stage.views.values()].some(v => /human|creature|vehicle|prop/.test(v.kind) && v.size?.y > .3 && v.root.position.distanceTo(p) < .9 + Math.min(1.5, (v.size.x || 0) * .3))) return p; } return c.clone().setY(0); };
+app.sound = () => app.item?.kind === 'sound' ? app.doc.sounds?.find(s => s.id === app.item.id) : null;
+app.addSound = (id, o = {}) => {                                  // at the playhead, coming from whoever is selected
+  const s = SND[id]; if (!s) return; const { t = app.t, id: _, ...rest } = o; let at = Math.min(t, app.doc.dur - .2); if (s.loop && o.t == null) at = 0; const e = sel(), on = 'on' in o || o.at || s.loop || !e || kindOf(e) === 'camera' || kindOf(e) === 'light' ? {} : { on: e.id }, n = newSound(app.doc, id, Math.max(0, at), { ...on, ...rest }); for (const k in n) if (n[k] == null) delete n[k];
+  (app.doc.sounds ??= []).push(n); app.sel = null; app.item = { kind: 'sound', id: n.id }; app.commit(); attachGizmo(); const w = n.on ? ` from ${ent(n.on).name}` : ''; app.toast(s.loop ? `${s.name} plays under the scene` : `${s.name} at ${n.t.toFixed(1)} s${w}`); return n;
+};
 app.shoot = type => {
   const cams = e => kindOf(e) === 'camera', s = sel(); let a = s && !cams(s) ? s : null; a ??= app.doc.ents.find(e => !e.set && isActor(e)) || app.doc.ents.find(e => !cams(e) && !e.set); if (!a) { app.toast('Put someone on the stage first'); return; }
   let b = ent(a.look); if (!b) { const p = viewOf(a.id).root.position; b = app.doc.ents.filter(e => e !== a && !e.set && isActor(e)).sort((x, y) => viewOf(x.id).root.position.distanceTo(p) - viewOf(y.id).root.position.distanceTo(p))[0]; }
@@ -81,6 +87,7 @@ function grab(id, { place } = {}) {
   if (kindOf(e) === 'camera') p = { cam: true, pos: v.st.pos.clone(), q: v.st.q.clone(), mm: v.st.mm };
   else if (k === 'prop' || place) p = { ...s, raw: true, w: 0, v: 0, run: 0, air: 0, land: 0, leanF: 0, leanS: 0, shuffle: 0 };
   else { p = new Puppet(k, stage.metrics(v), s); }
+  if (p.sim) p.sim.onstep = (n, x, z, s) => ear?.foot(id, { n: p.steps = (p.steps || 0) + 1, x, y: p.p.y, z, v: s.v, land: s.land });
   p.id = id; p.held = true; p.target = { x: s.x ?? v.st.pos.x, z: s.z ?? v.st.pos.z }; p.y0 = s.y; p.quiet = 0;
   p.floor = v.def.fly || kindOf(e) === 'light' ? null : stage.floorFinder(id); app.puppets.set(id, p); stage.live.set(id, p);
   if (app.armed && !app.rec) startTake(id); else if (app.playing && !app.rec) app.play(false);
@@ -242,7 +249,7 @@ function keydown(e) {
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range' || $('#dlg').open) return; const c = e.code, m = e.ctrlKey || e.metaKey; if (m && c === 'KeyZ') { e.preventDefault(); e.shiftKey ? app.forward() : app.back(); return; } if (m && c === 'KeyY') { e.preventDefault(); app.forward(); return; } if (m && c === 'KeyD') { e.preventDefault(); app.duplicate(); return; } if (m) return;
   if (c in DRIVE) { const canDrive = app.view === 'shot' || sel() && isActor(sel()); if (canDrive) { e.preventDefault(); keys.add(c); return; } if (c === 'ArrowLeft' || c === 'ArrowRight') { app.play(false); app.seek(app.t + (c === 'ArrowLeft' ? -1 : 1) / 24); } return; }
   if (c === 'ShiftLeft' || c === 'ShiftRight') { keys.add('shift'); return; } if (e.repeat) return; if (e.target.tagName === 'BUTTON' && (c === 'Space' || c === 'Enter')) return;
-  if (c === 'Space') { e.preventDefault(); app.play(!app.playing); } else if (c === 'KeyR') { app.armed = !app.armed; ui.transport(); } else if (c === 'KeyC') app.setView(app.view === 'shot' ? 'stage' : 'shot'); else if (c === 'KeyF') app.focus(); else if (c === 'Delete' || c === 'Backspace') app.remove(); else if (c === 'Escape') { app.select(null); app.setTool('move'); } else if (c === 'Home') app.seek(0); else if (c === 'End') app.seek(app.doc.dur);
+  if (c === 'Space') { e.preventDefault(); app.play(!app.playing); } else if (c === 'KeyR') { app.armed = !app.armed; ui.transport(); } else if (c === 'KeyM') app.mute(); else if (c === 'KeyC') app.setView(app.view === 'shot' ? 'stage' : 'shot'); else if (c === 'KeyF') app.focus(); else if (c === 'Delete' || c === 'Backspace') app.remove(); else if (c === 'Escape') { app.select(null); app.setTool('move'); } else if (c === 'Home') app.seek(0); else if (c === 'End') app.seek(app.doc.dur);
   else if (c === 'KeyJ') { const p = app.puppets.get(app.sel) || (sel() && isActor(sel()) && !viewOf(app.sel).def.fly ? grab(app.sel) : null); if (p?.sim) { p.jump = true; p.moved = true; p.held = p.held && !!D; } } else if (/^Digit[1-5]$/.test(c)) app.setTool(['move', 'rotate', 'scale', 'pose'][+c[5] - 1] || app.tool);
 }
 function drive(dt) {
@@ -283,7 +290,7 @@ function frame(now) {
   requestAnimationFrame(frame); const still = !app.playing && !app.puppets.size && !D && !keys.size && !gizmo?.dragging && now - awake > 700; if (still && now - prev < 140) return; if (!still) pace((now - prev) / 1000); const dt = Math.min(.1, (now - prev) / 1000); prev = now; if (app.busy) return;
   drive(dt);
   if (app.playing) { app.t += dt; const end = app.stopAt ?? app.doc.dur; if (app.t >= end) { if (app.rec) { app.t = app.doc.dur; endTake(); } else if (app.stopAt != null) { app.playing = false; app.t = app.backTo ?? end; app.stopAt = app.backTo = null; ui.transport(); } else if (app.loop) app.t = 0; else { app.t = app.doc.dur; app.playing = false; ui.transport(); } } }
-  stepPuppets(dt); if (app.rec) sampleTake(); app.paint(); ui.tick();
+  stepPuppets(dt); if (app.rec) sampleTake(); app.paint(); ear.frame(); ui.tick();
 }
 
 // ---- words to a scene ----
@@ -307,7 +314,7 @@ app.stage = () => stage; app.orbit = () => orbit;
   for (const n of ['pointerdown', 'pointermove']) addEventListener(n, e => { at = [e.clientX, e.clientY]; }, true);
   gizmo = new TransformControls(stage.eye, canvas); const gh = gizmo.getHelper(); stage.scene.add(proxy, gh); gh.traverse(o => o.layers.set(HELP)); gizmo.getRaycaster().layers.set(HELP); gizmo.setSize(.8); gizmo.addEventListener('objectChange', gizmoMoved);
   gizmo.addEventListener('dragging-changed', ev => { if (ev.value) { from = at; size0 = sel()?.scale || 1; return; } if (app.over) { const e = sel(), v = viewOf(e.id), L = app.over; stage.pose(app.t); for (const [n, q] of L) v.pup.bone(n).quaternion.copy(q); keepPose(e, v, L.map(l => l[0])); app.over = null; } app.commit(); attachGizmo(); });
-  ui = buildUI(app); app.ui = ui;
+  ear = app.ear = new Sound(app); app.lensId = lensId; ui = buildUI(app); app.ui = ui;
   try { await loadLibrary('assets/'); } catch (e) { console.error(e); $('#load p').textContent = location.protocol === 'file:' ? 'Open this through the local server: run "npm start" in the director folder.' : 'The animation library did not load. Check the connection and reload.'; return; }
   bar(45); new ResizeObserver(() => { layout(); ui.size(); }).observe(view);
   canvas.addEventListener('pointerdown', down); canvas.addEventListener('pointermove', move); const up = e => { ptr.delete(e.pointerId); if (D?.kind === 'pinch') { if (!ptr.size) { D = null; const p = app.puppets.get(lensId()); if (p?.cam) { p.held = false; finish(p.id); } } return; } release(); }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('wheel', wheel, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault());
