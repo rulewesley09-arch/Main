@@ -63,3 +63,16 @@ test('baking is repeatable and quick', () => {
   const k = [K(0, 0, 0, { yaw: 0 }), K(30, 20, 9), K(60, 0, 0)], t = performance.now(), a = bake(k, 60, { kind: 'walk', metrics: M, prof }), ms = performance.now() - t;
   assert.deepEqual(a.data, bake(k, 60, { kind: 'walk', metrics: M, prof }).data); assert.ok(ms < 150, `${ms} ms`); assert.ok(a.data.every(Number.isFinite)); assert.equal(a.data.length, (60 * SR + 1) * NCH);
 });
+
+// a stand-in body: feet swing half a stride each way and stay down for the first half of their cycle
+const S0 = 1.4, feet = (s, k, o) => { const p = ((s.phase + k / 2) % 1 + 1) % 1; o.x = k ? -.1 : .1; o.z = s.w * (p < .5 ? S0 / 4 - p * S0 * .94 : -S0 / 4 + (p - .5) * S0); o.on = p < .5; return o; };
+const F = { ...M, feet, stride: () => S0 }, footAt = (s, k) => { const o = feet(s, k, {}), n = 'f' + k, sn = Math.sin(s.yaw), cs = Math.cos(s.yaw); return { x: s.x + cs * o.x + sn * o.z + s[n + 'x'], z: s.z + cs * o.z - sn * o.x + s[n + 'z'], on: o.on }; };
+test('a planted foot does not move while the body walks over it', () => {
+  const b = bake([K(0, 0, 0, { yaw: Math.PI / 2 }), K(6, 8, 0)], 7, { kind: 'walk', metrics: F, prof }); let worst = 0, n = 0;
+  for (let t = 2; t < 4; t += 1 / SR) { const s = sampleBake(b, t), q = sampleBake(b, t + 1 / SR); for (const k of [0, 1]) { const a = footAt(s, k), c = footAt(q, k), late = ((q.phase + k / 2) % 1 + 1) % 1; if (a.on && c.on && late > .05 && late < .45) { worst = Math.max(worst, Math.hypot(a.x - c.x, a.z - c.z) * SR); n++; } } }
+  assert.ok(n > 50); assert.ok(worst < .02, `slides at ${worst} m/s`);
+});
+test('turning on the spot takes steps, and the feet end up under the body', () => {
+  const b = bake([K(0, 0, 0, { yaw: 0 }), K(1, 0, 0, { yaw: 2.4 })], 5, { kind: 'walk', metrics: F, prof }); let lift = 0; for (let t = 0; t < 4; t += 1 / SR) { const s = sampleBake(b, t); lift = Math.max(lift, s.f0h, s.f1h); assert.ok(Math.min(s.f0h, s.f1h) < 1e-6, 'one foot stays down'); }
+  const e = sampleBake(b, 4.9); assert.ok(lift > .02, `lifted ${lift}`); assert.ok(Math.hypot(e.f0x, e.f0z) < .07 && Math.hypot(e.f1x, e.f1z) < .07);
+});

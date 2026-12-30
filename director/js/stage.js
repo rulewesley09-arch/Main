@@ -70,7 +70,8 @@ export class Stage {
     const e = v.e; if (v.kind === 'human' || v.kind === 'creature') { const m = this.metrics(v), fly = v.def.fly; return { nat: (e.pace === 'run' ? m.runV * .85 : m.walkV * (fly ? 1.4 : 1)), hop: !fly }; }
     if (v.kind === 'vehicle') return { nat: v.def.fly ? 12 : 8 }; return { nat: 0 };
   }
-  metrics(v) { return v.model && (v.kind === 'human' || v.kind === 'creature') ? v.model.style(v.e.style).metrics : { walkV: 1.35, runV: 4, walkS: 1.4, runS: 2.8, turn: v.def.fly ? 3 : 9, wheelbase: (v.size?.z || 4) * .6 }; }
+  metrics(v) { const m = this.metrics1(v), k = v.e.scale || 1; if (k === 1 || v.kind === 'vehicle') return m; return { ...m, walkV: m.walkV * k, runV: m.runV * k, walkS: m.walkS * k, runS: m.runS * k, scale: k }; }
+  metrics1(v) { return v.model && (v.kind === 'human' || v.kind === 'creature') ? v.model.style(v.e.style).metrics : { walkV: 1.35, runV: 4, walkS: 1.4, runS: 2.8, turn: v.def.fly ? 3 : 9, wheelbase: (v.size?.z || 4) * .6 }; }
   simKind(v) { return v.def.fly ? 'fly' : v.kind === 'vehicle' ? 'wheel' : v.kind === 'human' || v.kind === 'creature' ? 'walk' : 'prop'; }
   bakeOne(v) {
     if (v.kind === 'camera' || v.kind === 'light' || v.kind === 'prop') { v.bake = null; return; }
@@ -110,7 +111,7 @@ export class Stage {
   }
   animate(v, t) {
     const e = v.e, lk = e.look && this.views.get(e.look); let p = null; if (lk && lk !== v) p = this.headOf(lk);
-    const s = e.attach ? { ...v.now, w: 0, v: 0, run: 0, air: 0, land: 0, leanF: 0, leanS: 0, shuffle: 0 } : v.now;
+    const s = e.attach ? { ...v.now, w: 0, v: 0, run: 0, air: 0, land: 0, leanF: 0, leanS: 0, shuffle: 0, raw: 1 } : v.now;
     v.pup.apply(s, t, v.livePose ? { ...e, blocks: [...(e.blocks || []).filter(b => b.id !== v.livePose.id), v.livePose] } : e, p);
   }
   headOf(v) { if (v.kind === 'camera') return v.st.pos.clone(); const h = v.pup?.human && v.pup.bone('Head'); if (h && v.posed) return h.getWorldPosition(V()).add(V(0, .08, 0)); return V(0, (v.size?.y || 1) * (v.e.scale || 1) * (v.kind === 'human' ? .92 : .75), 0).add(v.root.position); }

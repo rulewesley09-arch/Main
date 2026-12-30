@@ -63,7 +63,7 @@ export function pathAt(keys, t, prof, o = {}) {
 
 // ---- body ---------------------------------------------------------------
 // One sample of body state. Order matters: it is stored in a flat array.
-export const CH = ['x', 'y', 'z', 'yaw', 'phase', 'v', 'w', 'run', 'lx', 'lz', 'shuffle', 'air', 'land', 'leanF', 'leanS', 'steer', 'roll', 'vy'];
+export const CH = ['x', 'y', 'z', 'yaw', 'phase', 'v', 'w', 'run', 'lx', 'lz', 'shuffle', 'air', 'land', 'leanF', 'leanS', 'steer', 'roll', 'vy', 'f0x', 'f0z', 'f0a', 'f0h', 'f1x', 'f1z', 'f1a', 'f1h'];
 export const NCH = CH.length;
 // metrics: {walkV, runV, walkS, runS} speeds in m/s and strides in metres per cycle
 export class Sim {
@@ -71,7 +71,32 @@ export class Sim {
   reset(p) {
     for (const c of CH) this.s[c] = 0;
     Object.assign(this.s, { x: p.x, y: p.y, z: p.z, yaw: p.yaw ?? 0 });
-    this.vx = this.vz = this.pv = 0; this.rev = false; this.still = 9; this.airT = 0; return this;
+    this.vx = this.vz = this.pv = 0; this.rev = false; this.still = 9; this.airT = 0; this.ft = [{ on: 0, st: 0 }, { on: 0, st: 0 }]; return this;
+  }
+  // carry on from a baked moment, so taking hold of someone mid-stride does not reset them
+  adopt(b) {
+    const s = this.s; for (const c of CH) if (c !== 'x' && c !== 'y' && c !== 'z' && Number.isFinite(b[c])) s[c] = b[c];
+    const sn = Math.sin(s.yaw), cs = Math.cos(s.yaw); this.vx = (sn * s.lz + cs * s.lx) * s.v; this.vz = (cs * s.lz - sn * s.lx) * s.v; this.pv = s.v * s.lz; return this;
+  }
+  // Each foot stays where it lands until it lifts. m.feet says where the animation puts it;
+  // f0x.. hold how far the leg must reach from there, and how high a settling step lifts it.
+  plant(dt, air) {
+    const s = this.s, m = this.m, k = m.scale || 1, sn = Math.sin(s.yaw), cs = Math.cos(s.yaw), P = this.fp ??= {}, max = .36 * k;
+    for (let i = 0; i < 2; i++) {
+      const f = this.ft[i], n = 'f' + i, o = this.ft[1 - i]; m.feet(s, i, P);
+      const X = s.x + (cs * P.x + sn * P.z) * k, Z = s.z + (cs * P.z - sn * P.x) * k; let ox = s[n + 'x'], oz = s[n + 'z'], oa = s[n + 'a'], h = 0;
+      const stand = s.w < .15;
+      if (air) { f.on = f.st = 0; const q = Math.exp(-10 * dt); ox *= q; oz *= q; oa *= q; }
+      else if (f.st > 0) {                 // a small step back under the body
+        f.st -= dt / .27; const u = clamp(1 - f.st), g = 1 - smooth(u); ox = f.ox * g; oz = f.oz * g; oa = f.oa * g; h = Math.sin(Math.PI * u) * f.h; if (f.st <= 0) { f.st = 0; f.on = 0; h = 0; }
+      } else if (P.on || stand) {
+        if (!f.on) { f.on = 1; f.x = X + ox; f.z = Z + oz; f.a = s.yaw + oa; }
+        ox = f.x - X; oz = f.z - Z; oa = wrap(f.a - s.yaw); const d = Math.hypot(ox, oz), lim = d > max ? max / d : 1;
+        if (lim < 1) { ox *= lim; oz *= lim; f.x = X + ox; f.z = Z + oz; } if (Math.abs(oa) > .9) { oa = clamp(oa, -.9, .9); f.a = s.yaw + oa; }
+        if (stand && !o.st && (d > .06 * k || Math.abs(oa) > .4)) { const e = s['f' + (1 - i) + 'x'], g = s['f' + (1 - i) + 'z']; if (!o.on || d >= Math.hypot(e, g) - .02 || Math.abs(oa) > .4) { f.st = 1; f.ox = ox; f.oz = oz; f.oa = oa; f.h = clamp(d * .3 / k + Math.abs(oa) * .05, .025, .07) * k; } }
+      } else { f.on = 0; const q = Math.exp(-13 * dt); ox *= q; oz *= q; oa *= q; }
+      s[n + 'x'] = ox; s[n + 'z'] = oz; s[n + 'a'] = oa; s[n + 'h'] = h;
+    }
   }
   step(dt, p) {
     const s = this.s, m = this.m, walker = this.kind === 'walk';
@@ -87,7 +112,7 @@ export class Sim {
       if (v < .02 && p.yaw != null && !p.dense) s.yaw += wrap(p.yaw - s.yaw) * damp(3, dt);
     } else {
       const want = p.face != null ? p.face : v > .12 ? dir : p.yaw;
-      if (want != null) { const e = wrap(want - s.yaw), lim = m.turn * dt; s.yaw += clamp(e * damp(m.turn * 1.2, dt), -lim, lim); }
+      if (want != null) { const e = wrap(want - s.yaw), lim = m.turn * (m.feet && v < .3 ? .5 : 1) * dt; s.yaw += clamp(e * damp(m.turn * 1.2, dt), -lim, lim); }
     }
     const rate = wrap(s.yaw - yaw0) / dt;
     s.yaw = wrap(s.yaw);
@@ -98,8 +123,8 @@ export class Sim {
     s.lz += ((v > .05 ? fwd * inv : 1) - s.lz) * kd; s.lx += (side * inv - s.lx) * kd;
     s.w = walker ? smooth(v, .02, m.walkV * .55) : smooth(v, .05, m.walkV);
     s.run = smooth(v, m.walkV * 1.3, lerp(m.walkV, m.runV, .72));
-    const onGround = !p.air, stride = lerp(m.walkS, m.runS, s.run) * lerp(.4, 1, s.w);
-    s.shuffle += ((walker && v < .25 && Math.abs(rate) > .5 && onGround ? 1 : 0) - s.shuffle) * damp(8, dt);
+    const onGround = !p.air, stride = (m.stride ? m.stride(s) * (m.scale || 1) : lerp(m.walkS, m.runS, s.run)) * lerp(.4, 1, s.w);
+    s.shuffle += ((walker && !m.feet && v < .25 && Math.abs(rate) > .5 && onGround ? 1 : 0) - s.shuffle) * damp(8, dt);
     if (onGround) s.phase += (v > .02 ? v * dt / stride : 0) + s.shuffle * (1 - s.w) * dt * clamp(Math.abs(rate) / 2.2, .5, 1.6);
     if (v < .02 && s.shuffle < .02 && s.w < .01) s.phase = Math.round(s.phase * 2) / 2;   // always set off from a clean step
     s.phase %= 1024;
@@ -113,7 +138,7 @@ export class Sim {
     s.roll += fwd * dt;
     if (p.air) { this.airT += dt; s.land = 0; } else if (this.airT > .12) { s.land = 1; this.airT = 0; } else this.airT = 0;
     s.air += ((p.air ? 1 : 0) - s.air) * damp(p.air ? 12 : 16, dt); s.land = Math.max(0, s.land - dt / .55);
-    s.v = v; s.v = v; return s;
+    s.v = v; if (m.feet && walker) this.plant(dt, !!p.air); return s;
   }
   write(out, i) { const s = this.s; for (let c = 0; c < NCH; c++) out[i * NCH + c] = s[CH[c]]; }
 }
@@ -140,7 +165,7 @@ export function sampleBake(b, t, o = {}) {
 
 // ---- hands-on driving: chase the cursor like a real body would -----------
 export class Puppet {
-  constructor(kind, metrics, start) { this.kind = kind; this.sim = new Sim(kind, metrics).reset(start); this.sim.s.yaw = start.yaw || 0; this.p = { x: start.x, y: start.y, z: start.z, yaw: start.yaw || 0, air: 0, dense: false }; this.v = { x: 0, z: 0 }; this.vy = 0; this.floor = start.y; }
+  constructor(kind, metrics, start) { this.kind = kind; this.sim = new Sim(kind, metrics).reset(start).adopt(start); this.sim.s.yaw = start.yaw || 0; this.p = { x: start.x, y: start.y, z: start.z, yaw: start.yaw || 0, air: 0, dense: false }; this.v = { x: this.sim.vx, z: this.sim.vz }; this.speed = kind === 'wheel' ? this.sim.s.v || 0 : 0; this.vy = 0; this.floor = start.y; }
   // target {x,z}, opts {max, lift, floorAt(x,z,y), face, gravity}
   step(dt, target, o = {}) {
     const p = this.p, m = this.sim.m, dx = target.x - p.x, dz = target.z - p.z, dist = Math.hypot(dx, dz);

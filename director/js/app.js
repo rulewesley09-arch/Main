@@ -11,7 +11,7 @@ import { loadMine } from './files.js';
 
 const $ = s => document.querySelector(s), V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), UP = V(0, 1, 0);
 export const app = window.firstTake = {
-  doc: blank(), t: 0, playing: false, sel: null, item: null, view: 'stage', tool: 'move', armed: false, pace: 'auto', undo: [], redo: [], puppets: new Map(), rec: null, loop: false,
+  doc: blank(), t: 0, playing: false, sel: null, item: null, view: 'stage', tool: 'move', armed: false, pace: 'auto', undo: [], redo: [], puppets: new Map(), rec: null, loop: false, sharp: 2,
 };
 const canvas = $('#gl'), view = $('#view'); let stage, ui, gizmo, orbit = { target: V(0, 1, 0), th: .5, ph: 1.18, r: 11 }, keys = new Set(), W = 1, H = 1;
 export const ent = id => app.doc.ents.find(e => e.id === id), sel = () => ent(app.sel), viewOf = id => stage.views.get(id);
@@ -20,13 +20,13 @@ const kindOf = e => byId[e?.asset]?.kind, isActor = e => /human|creature|vehicle
 // ---- document changes ----
 let last = '';
 const snap = () => JSON.stringify(app.doc);
-app.commit = () => { const s = snap(); if (s === last) return; app.undo.push(last); if (app.undo.length > 80) app.undo.shift(); app.redo.length = 0; last = s; app.changed(); };
+app.commit = () => { app.wake?.(); const s = snap(); if (s === last) return; app.undo.push(last); if (app.undo.length > 80) app.undo.shift(); app.redo.length = 0; last = s; app.changed(); };
 app.changed = () => { stage.sync(app.doc); save(); ui.refresh(); };
-const step = (a, b) => { if (!a.length) return; app.drop(); b.push(last); last = a.pop(); app.doc = JSON.parse(last); if (!ent(app.sel)) app.sel = null; app.item = null; app.t = Math.min(app.t, app.doc.dur); app.changed(); };
+const step = (a, b) => { if (!a.length) return; app.drop(); b.push(last); last = a.pop(); app.doc = JSON.parse(last); if (!ent(app.sel)) app.sel = null; app.item = null; app.t = Math.min(app.t, app.doc.dur); app.changed(); attachGizmo(); };
 app.back = () => step(app.undo, app.redo); app.forward = () => step(app.redo, app.undo);
 let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem('firsttake.now', last); } catch { } }, 400); };
 app.open = async (doc, { keep, play } = {}) => { app.drop(); app.playing = false; app.t = 0; app.sel = app.item = null; app.doc = doc; const s = snap(); if (keep) { app.undo.push(last); app.redo.length = 0; } else app.undo.length = app.redo.length = 0; last = s; const p = stage.sync(doc); ui.refresh(); save(); app.frameAll(); await p; if (app.doc !== doc) return; if (stage.settle()) { last = snap(); app.changed(); } app.frameAll(); if (play) app.play(true); else ui.transport(); };
-app.select = (id, item = null) => { app.sel = id; app.item = item; attachGizmo(); ui.refresh(); };
+app.select = (id, item = null) => { app.wake(); app.sel = id; app.item = item; attachGizmo(); ui.refresh(); };
 app.toast = m => { const e = $('#toast'); e.textContent = m; e.classList.add('on'); clearTimeout(app.tt); app.tt = setTimeout(() => e.classList.remove('on'), 3200); };
 app.edit = (fn, id = app.sel) => { const e = ent(id); if (!e) return; fn(e); app.commit(); };
 app.preview = (fn, id = app.sel) => { const e = ent(id), v = viewOf(id); if (!e || !v) return; fn(e); stage.dress(v); stage.bakeOne(v); };
@@ -61,16 +61,16 @@ app.act = clip => {                                               // perform a m
 };
 app.taste = (t, d) => { app.t = t; app.playing = true; app.stopAt = Math.min(app.doc.dur, t + d); app.backTo = t; ui.transport(); };
 app.play = on => { app.stopAt = null; app.backTo = null; if (on && app.t >= app.doc.dur - .02) app.t = 0; if (!on && app.rec) endTake(); app.playing = on; ui.transport(); };
-app.seek = t => { app.t = clamp(t, 0, app.doc.dur); app.stopAt = null; };
+app.seek = t => { app.wake(); app.t = clamp(t, 0, app.doc.dur); app.stopAt = null; };
 app.setView = v => { app.view = v; document.body.dataset.view = v; layout(); attachGizmo(); ui.refresh(); };
-app.setTool = t => { app.tool = t; attachGizmo(); ui.refresh(); };
+app.setTool = t => { app.wake(); app.tool = t; attachGizmo(); ui.refresh(); };
 
 // ---- framing ----
 app.frameAll = () => {
   const b = new THREE.Box3(), cast = app.doc.ents.filter(e => !e.set && isActor(e)), near = cast.filter(e => kindOf(e) !== 'vehicle'), a = near.length ? near : cast; (a.length ? a : app.doc.ents.filter(e => kindOf(e) !== 'camera')).forEach(e => { for (const k of a.length ? [e.keys[0], e.keys[e.keys.length - 1]] : [e.keys[0]]) b.expandByPoint(V(k.x, 0, k.z)); });
   if (b.isEmpty()) b.expandByPoint(V()); const c = b.getCenter(V()), s = b.getSize(V()); orbit = { target: c.setY(1), th: .32, ph: 1.2, r: clamp(5 + Math.max(s.x * .75, s.z), 6, 26) };
 };
-app.focus = () => { const v = app.sel && viewOf(app.sel); if (!v) return app.frameAll(); const s = (v.size?.length() || 1.5) * (v.e.scale || 1); orbit.target.copy(v.root.position).add(V(0, (v.size?.y || 1) * .5 * (v.e.scale || 1), 0)); orbit.r = clamp(s * 2.1, 1.2, 60); };
+app.focus = () => { app.wake(); const v = app.sel && viewOf(app.sel); if (!v) return app.frameAll(); const s = (v.size?.length() || 1.5) * (v.e.scale || 1); orbit.target.copy(v.root.position).add(V(0, (v.size?.y || 1) * .5 * (v.e.scale || 1), 0)); orbit.r = clamp(s * 2.1, 1.2, 60); };
 const placeEye = () => { const o = orbit; o.ph = clamp(o.ph, .05, 1.56); o.r = clamp(o.r, .6, 120); stage.eye.position.set(o.target.x + Math.sin(o.th) * Math.sin(o.ph) * o.r, Math.max(.12, o.target.y + Math.cos(o.ph) * o.r), o.target.z + Math.cos(o.th) * Math.sin(o.ph) * o.r); stage.eye.lookAt(o.target); };
 
 // ---- acting it out ----
@@ -80,7 +80,7 @@ function grab(id, { place } = {}) {
   const k = stage.simKind(v), s = stage.state(v, app.t); let p;
   if (kindOf(e) === 'camera') p = { cam: true, pos: v.st.pos.clone(), q: v.st.q.clone(), mm: v.st.mm };
   else if (k === 'prop' || place) p = { ...s, raw: true, w: 0, v: 0, run: 0, air: 0, land: 0, leanF: 0, leanS: 0, shuffle: 0 };
-  else { p = new Puppet(k, stage.metrics(v), s); Object.assign(p.sim.s, { phase: s.phase || 0 }); }
+  else { p = new Puppet(k, stage.metrics(v), s); }
   p.id = id; p.held = true; p.target = { x: s.x ?? v.st.pos.x, z: s.z ?? v.st.pos.z }; p.y0 = s.y; p.quiet = 0;
   p.floor = v.def.fly || kindOf(e) === 'light' ? null : stage.floorFinder(id); app.puppets.set(id, p); stage.live.set(id, p);
   if (app.armed && !app.rec) startTake(id); else if (app.playing && !app.rec) app.play(false);
@@ -154,7 +154,7 @@ function placeJoints() {
 // the pose block under the playhead, or a new one
 function poseBlock(e) { let b = (e.blocks ??= []).find(b => b.type === 'pose' && app.t >= b.t && app.t <= b.t + b.dur); if (!b) { const t = Math.max(0, app.t - .4); b = { id: uid(), type: 'pose', t: +t.toFixed(3), dur: Math.min(2.4, app.doc.dur - t), rot: {} }; e.blocks.push(b); } return b; }
 function keepPose(e, v, names) { // store how these bones now differ from the animation underneath
-  const b = poseBlock(e); const now = names.map(n => v.pup.bone(n).quaternion.clone()), hips = names.includes('Hips') ? v.pup.bone('Hips').position.clone() : null, w = Math.max(.02, Math.min(smooth(app.t - b.t, 0, .35), smooth(b.t + b.dur - app.t, 0, .35))); const old = names.map(n => b.rot[n]), oh = b.hips; names.forEach(n => delete b.rot[n]); if (hips) delete b.hips; const lk = e.look; e.look = null; const base = { ...e }; v.pup.apply(v.now, app.t, base, null); e.look = lk;
+  const b = poseBlock(e); const now = names.map(n => v.pup.bone(n).quaternion.clone()), hips = names.includes('Hips') ? v.pup.bone('Hips').position.clone() : null, w = Math.max(.02, Math.min(smooth(app.t - b.t, 0, .35), smooth(b.t + b.dur - app.t, 0, .35))); const old = names.map(n => b.rot[n]), oh = b.hips; names.forEach(n => delete b.rot[n]); if (hips) delete b.hips; const lk = e.look; e.look = null; const base = { ...e }; v.pup.apply({ ...v.now, raw: 1 }, app.t, base, null); e.look = lk;
   if (w < .5) { b.t = Math.max(0, app.t - .4); b.dur = Math.max(b.dur, .9); }
   names.forEach((n, i) => { const q = v.pup.bone(n).quaternion.clone(); if (n === 'Spine') q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-v.now.leanF * (1 - v.now.run * .3), 0, 0))); b.rot[n] = q.invert().multiply(now[i]).toArray().map(x => +x.toFixed(5)); }); if (hips) b.hips = hips.sub(v.pup.bone('Hips').position).toArray(); app.item = { kind: 'block', id: b.id };
 }
@@ -165,11 +165,11 @@ function attachGizmo() {
   if (app.tool === 'rotate' || app.tool === 'scale' || app.tool === 'move' && e.attach) { proxy.position.copy(v.root.position); proxy.quaternion.copy(v.root.quaternion); proxy.scale.setScalar(e.scale || 1); gizmo.setMode(app.tool === 'move' ? 'translate' : app.tool); gizmo.setSpace(app.tool === 'move' ? 'world' : 'local'); gizmo.attach(proxy); }
   else if (app.tool === 'pose' && app.bone && v.pup) { const b = v.pup.bone(app.bone); if (b) { b.getWorldPosition(proxy.position); b.getWorldQuaternion(proxy.quaternion); proxy.scale.setScalar(1); gizmo.setMode('rotate'); gizmo.setSpace('local'); gizmo.attach(proxy); } }
 }
-const proxy = new THREE.Object3D();
+const proxy = new THREE.Object3D(); let at = [0, 0], from = at, size0 = 1;   // sizing: drag right or up to grow, left or down to shrink
 function gizmoMoved() {
   const e = sel(), v = e && viewOf(e.id); if (!v || !gizmo.dragging) return;
   if (app.tool === 'pose' && app.bone) { const b = v.pup.bone(app.bone), q = b.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(proxy.quaternion); app.over = [[app.bone, q]]; return; }
-  if (app.tool === 'scale') { const s = proxy.scale, p = e.scale || 1, k = [s.x, s.y, s.z].sort((a, b) => Math.abs(b - p) - Math.abs(a - p))[0]; app.preview(e => e.scale = +clamp(k, .05, 20).toFixed(3)); return; }
+  if (app.tool === 'scale') { const k = size0 * Math.exp((at[0] - from[0] - at[1] + from[1]) * .006); proxy.scale.setScalar(clamp(k, .05, 20)); app.preview(e => e.scale = +clamp(k, .05, 20).toFixed(3)); return; }
   if (e.attach) { const n = viewOf(e.attach.to), b = n.pup?.bone(e.attach.bone) || n.root, q = b.getWorldQuaternion(new THREE.Quaternion()).invert(); e.attach.q = q.clone().multiply(proxy.quaternion).toArray(); e.attach.p = proxy.position.clone().sub(b.getWorldPosition(V())).applyQuaternion(q).toArray(); return; }
   if (kindOf(e) === 'camera') { const q = proxy.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI)); if (e.aim) freezeAim(e); let k = e.keys.find(k => Math.abs(k.t - app.t) < .08); k ??= setMark(e.keys, e.keys.length > 1 ? app.t : 0, { x: v.st.pos.x, y: v.st.pos.y, z: v.st.pos.z, mm: v.st.mm }); k.q = q.toArray(); return; }
   const r = new THREE.Euler().setFromQuaternion(proxy.quaternion, 'YXZ'); if (v.kind === 'prop' || v.kind === 'light') e.tilt = [r.x, r.z]; const k = e.keys.length > 1 ? setMark(e.keys, app.t, { x: v.now.x, y: v.now.y, z: v.now.z }) : e.keys[0]; k.yaw = r.y; stage.bakeOne(v);
@@ -254,7 +254,7 @@ function drive(dt) {
 }
 
 // ---- drawing ----
-function layout() { const r = view.getBoundingClientRect(); W = Math.max(1, r.width); H = Math.max(1, r.height); stage.resize(W, H, Math.min(devicePixelRatio, 2)); stage.eye.aspect = W / H; stage.eye.updateProjectionMatrix(); }
+function layout() { const r = view.getBoundingClientRect(); W = Math.max(1, r.width); H = Math.max(1, r.height); stage.resize(W, H, Math.min(devicePixelRatio, app.sharp)); stage.eye.aspect = W / H; stage.eye.updateProjectionMatrix(); }
 function shotRect() { const a = stage.aspect(), pad = 10, top = 56, bot = 62; let w = W - pad * 2, h = w / a; if (h > H - top - bot) { h = H - top - bot; w = h * a; } return [(W - w) / 2, bot + (H - top - bot - h) / 2, w, h]; }
 app.paint = () => {
   if (W < 4 || H < 4) return; stage.focus = app.view === 'stage' ? orbit.target : stage.shot.position; stage.pose(app.t);
@@ -267,11 +267,20 @@ app.paint = () => {
   $('#frame').style.display = 'none'; placeEye(); drawPaths(); placeHandles(); placeJoints(); stage.world.follow(orbit.target); stage.dollhouse(orbit.target); stage.draw(stage.eye, [0, 0, W, H]); stage.whole();
   const pip = $('#pip'); if (act && stage.setShot(act) && app.pip !== false) { const w = Math.min(300, W * .36), h = w / stage.aspect(), x = W - w - 10, y = 64; pip.style.cssText = `display:block;width:${w}px;height:${h}px`; const n = ent(act)?.name || ''; if (app.pipN !== n) { app.pipN = n; $('#pip-swap').textContent = n; } stage.r.shadowMap.autoUpdate = false; stage.draw(stage.shot, [x, y, w, h]); stage.r.shadowMap.autoUpdate = true; } else pip.style.display = 'none';
 };
-function pullLimb(v, bone, to) { v.pup.root.updateWorldMatrix(true, true); if (bone === 'Hips') { const h = v.pup.bone('Hips'), q = h.parent; h.position.copy(q.worldToLocal(to.clone())); h.updateWorldMatrix(true, true); return; } const [a, b] = LIMBS[bone]; solveLimb(v.pup.bone(a), v.pup.bone(b), v.pup.bone(bone), to); }
-app.commitLimb = d => { const e = sel(), v = viewOf(e.id); stage.pose(app.t); pullLimb(v, d.bone, d.to); keepPose(e, v, d.bone === 'Hips' ? ['Hips'] : [...LIMBS[d.bone], d.bone]); };
-let prev = performance.now();
+function pullLimb(v, bone, to) { v.pup.root.updateWorldMatrix(true, true); if (bone === 'Hips') { // the feet stay where they stand, so pulling down is a crouch
+    const h = v.pup.bone('Hips'), feet = v.kind === 'human' ? ['LeftFoot', 'RightFoot'].map(n => [n, v.pup.bone(n).getWorldPosition(V())]) : [], fwd = V(-1, 0, 0).applyQuaternion(v.root.quaternion); h.position.copy(h.parent.worldToLocal(to.clone())); h.updateWorldMatrix(true, true);
+    for (const [n, p] of feet) solveLimb(v.pup.bone(LIMBS[n][0]), v.pup.bone(LIMBS[n][1]), v.pup.bone(n), p, fwd); return;
+  } const [a, b] = LIMBS[bone]; solveLimb(v.pup.bone(a), v.pup.bone(b), v.pup.bone(bone), to); }
+app.commitLimb = d => { const e = sel(), v = viewOf(e.id); stage.pose(app.t); pullLimb(v, d.bone, d.to); keepPose(e, v, d.bone === 'Hips' ? ['Hips', ...(v.kind === 'human' ? ['LeftFoot', 'RightFoot'].flatMap(n => [...LIMBS[n], n]) : [])] : [...LIMBS[d.bone], d.bone]); };
+let prev = performance.now(), awake = prev, slow = 0;
+app.wake = () => { awake = performance.now(); };
+// Give up a little sharpness before giving up smooth motion.
+function pace(dt) {
+  if (dt >= .1 || !app.ready || document.hidden) return; slow = Math.max(0, slow + (dt > 1 / 34 ? dt : -dt * .5)); if (slow < 1.5) return; slow = 0;
+  const now = Math.min(devicePixelRatio, app.sharp), next = [1.5, 1.25, 1, .8].find(q => q < now - .01); if (next) { app.sharp = next; layout(); }
+}
 function frame(now) {
-  requestAnimationFrame(frame); const dt = Math.min(.1, (now - prev) / 1000); prev = now; if (app.busy) return;
+  requestAnimationFrame(frame); const still = !app.playing && !app.puppets.size && !D && !keys.size && !gizmo?.dragging && now - awake > 700; if (still && now - prev < 140) return; if (!still) pace((now - prev) / 1000); const dt = Math.min(.1, (now - prev) / 1000); prev = now; if (app.busy) return;
   drive(dt);
   if (app.playing) { app.t += dt; const end = app.stopAt ?? app.doc.dur; if (app.t >= end) { if (app.rec) { app.t = app.doc.dur; endTake(); } else if (app.stopAt != null) { app.playing = false; app.t = app.backTo ?? end; app.stopAt = app.backTo = null; ui.transport(); } else if (app.loop) app.t = 0; else { app.t = app.doc.dur; app.playing = false; ui.transport(); } } }
   stepPuppets(dt); if (app.rec) sampleTake(); app.paint(); ui.tick();
@@ -295,13 +304,14 @@ app.stage = () => stage; app.orbit = () => orbit;
   const bar = p => { const b = $('#load i'); if (b) b.style.width = p + '%'; };
   try { stage = new Stage(canvas, 'assets/'); } catch (e) { $('#load').innerHTML = '<p>This browser could not start 3D graphics.<br>Turn on hardware acceleration, or try another browser.</p>'; throw e; }
   handles(); makeJoints(); layout(); bar(12); await loadMine().catch(() => { });
+  for (const n of ['pointerdown', 'pointermove']) addEventListener(n, e => { at = [e.clientX, e.clientY]; }, true);
   gizmo = new TransformControls(stage.eye, canvas); const gh = gizmo.getHelper(); stage.scene.add(proxy, gh); gh.traverse(o => o.layers.set(HELP)); gizmo.getRaycaster().layers.set(HELP); gizmo.setSize(.8); gizmo.addEventListener('objectChange', gizmoMoved);
-  gizmo.addEventListener('dragging-changed', ev => { if (ev.value) return; if (app.over) { const e = sel(), v = viewOf(e.id), L = app.over; stage.pose(app.t); for (const [n, q] of L) v.pup.bone(n).quaternion.copy(q); keepPose(e, v, L.map(l => l[0])); app.over = null; } app.commit(); attachGizmo(); });
+  gizmo.addEventListener('dragging-changed', ev => { if (ev.value) { from = at; size0 = sel()?.scale || 1; return; } if (app.over) { const e = sel(), v = viewOf(e.id), L = app.over; stage.pose(app.t); for (const [n, q] of L) v.pup.bone(n).quaternion.copy(q); keepPose(e, v, L.map(l => l[0])); app.over = null; } app.commit(); attachGizmo(); });
   ui = buildUI(app); app.ui = ui;
   try { await loadLibrary('assets/'); } catch (e) { console.error(e); $('#load p').textContent = location.protocol === 'file:' ? 'Open this through the local server: run "npm start" in the director folder.' : 'The animation library did not load. Check the connection and reload.'; return; }
   bar(45); new ResizeObserver(() => { layout(); ui.size(); }).observe(view);
   canvas.addEventListener('pointerdown', down); canvas.addEventListener('pointermove', move); const up = e => { ptr.delete(e.pointerId); if (D?.kind === 'pinch') { if (!ptr.size) { D = null; const p = app.puppets.get(lensId()); if (p?.cam) { p.held = false; finish(p.id); } } return; } release(); }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('wheel', wheel, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault());
-  addEventListener('keydown', keydown); addEventListener('keyup', e => { keys.delete(e.code); if (/Shift/.test(e.code)) keys.delete('shift'); }); addEventListener('blur', () => keys.clear());
+  for (const n of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'input', 'click']) addEventListener(n, app.wake, { capture: true, passive: true }); addEventListener('keydown', keydown); addEventListener('keyup', e => { keys.delete(e.code); if (/Shift/.test(e.code)) keys.delete('shift'); }); addEventListener('blur', () => keys.clear());
   let doc = null, first = true; const hot = await new Promise(r => { const h = window.claude?.hot; if (!h?.ready) return r(h?.data); h.ready(r); setTimeout(r, 1500); });
   try { doc = hot?.doc || JSON.parse(localStorage.getItem('firsttake.now') || 'null'); if (doc && doc.v === 1 && Array.isArray(doc.ents)) first = false; else doc = null; } catch { }
   window.claude?.hot?.snapshot?.(() => ({ doc: app.doc, t: app.t }));

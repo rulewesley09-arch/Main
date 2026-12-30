@@ -6,10 +6,11 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { byId, STYLES, LOOPS, FULLBODY, MOODS } from './catalog.js';
 import { clamp, lerp, smooth, wrap } from './motion.js';
 
-const loader = new GLTFLoader().register(p => (p.textureLoader = new THREE.TextureLoader(p.options.manager), { name: 'plain-images' })).setMeshoptDecoder(MeshoptDecoder), V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
+const loader = new GLTFLoader().register(p => (p.textureLoader = new THREE.TextureLoader(p.options.manager), { name: 'plain-images' })).setMeshoptDecoder(MeshoptDecoder), V = (x, y, z) => new THREE.Vector3(x, y, z), Q = () => new THREE.Quaternion();
 // a hosted copy may carry its models packed inside scripts (see tools/build-page.mjs)
 const open = async (base, file) => globalThis.PACK ? loader.parseAsync(await globalThis.PACK(file), '') : loader.loadAsync(base + file);
 const FPS = 30, UP = new THREE.Vector3(0, 1, 0), FWD = new THREE.Vector3(0, 0, 1);
+const LEG = ['Left', 'Right'].map(s => ['UpLeg', 'Leg', 'Foot', 'ToeBase'].map(b => s + b));
 const LOWER = /^(Hips|(Left|Right)(UpLeg|Leg|Foot|ToeBase))$/;
 
 // Bone names from other tools, mapped to the ones used here (Mixamo's).
@@ -189,7 +190,33 @@ export class Model {
       r = { idle: id && this.clip(id), walk: W, run: R, metrics: { walkV: wv, runV: rv, walkS: ok(W) ? W.stride : wv * (W?.dur || 1), runS: R && R !== W ? (ok(R) ? R.stride : rv * R.dur) : (W?.stride || wv) * 1.7, turn: H > 2.2 ? 3.5 : 7, wheelbase: (this.size?.z || 3) * .62 } };
     }
     for (const c of [r.idle, r.walk, r.run, r.back, r.left, r.right]) if (c) c.loop = true;
+    if (this.human && key !== 'swim') this.footwork(r);
     return this.styles[key] = r;
+  }
+  // Where each foot is through a stride, at every mix of walk and run, measured on this body.
+  footwork(r) {
+    const toes = ['LeftToeBase', 'RightToeBase'].map(n => this.names.has(n) ? n : n.replace('ToeBase', 'Foot')); if (!toes.every(n => this.names.has(n)) || !r.walk || !r.run) return;
+    const P = this.probe ??= new Puppetry(this), N = 40, v = V(), at = c => (c.phase0 || 0) * c.dur;
+    // the heel: straight under the ankle and a little behind it, when standing
+    const heel = [null, null]; { P.begin(); P.add(r.idle, 0, 1); P.end(); for (const n of P.nodes) { n.o.quaternion.copy(n.q); n.o.position.copy(n.p); n.o.scale.copy(n.s); } P.root.updateMatrixWorld(true); for (const k of [0, 1]) { const f = P.bone(LEG[k][2]), t = P.bone(toes[k]); if (!f || f === t) continue; const a = f.getWorldPosition(V()), b = t.getWorldPosition(V()), d = V(a.x - b.x, 0, a.z - b.z).multiplyScalar(.35); heel[k] = f.worldToLocal(V(a.x + d.x, b.y, a.z + d.z)); } }
+    const read = add => { P.begin(); add(); P.end(); for (const n of P.nodes) { n.o.quaternion.copy(n.q); n.o.position.copy(n.p); n.o.scale.copy(n.s); } P.root.updateMatrixWorld(true); return toes.map((n, k) => { const b = P.bone(n).getWorldPosition(v).toArray(); b.push(heel[k] ? P.bone(LEG[k][2]).localToWorld(v.copy(heel[k])).y : b[1]); return b; }); };
+    const table = (mix, axis, sign) => {   // mix: [[clip, weight]...]
+      const T = []; for (let j = 0; j < N; j++) T.push(read(() => mix.forEach(([c, w]) => P.add(c, j / N * c.dur + at(c), w))));
+      const flat = [], on = [0, 1].map(k => { const t = T.map(p => p[k][1]), h = T.map(p => p[k][3]), lt = Math.min(...t), lh = Math.min(...h), top = Math.max(.014, (Math.max(...t) - lt) * .14); flat[k] = t.map(q => q < lt + top); return t.map((q, j) => q < lt + top || h[j] < lh + top); });
+      let S = 0, best = Infinity; for (let u = .2; u < 5; u *= 1.015) { let e = 0, n = 0; for (let j = 0; j < N; j++) { let m = 9; for (const k of [0, 1]) if (flat[k][j] && flat[k][(j + 1) % N]) m = Math.min(m, Math.abs((T[(j + 1) % N][k][axis] - T[j][k][axis]) * N * sign + u) / u); if (m < 9) { e += m; n++; } } if (n && e / n < best) { best = e / n; S = u; } }
+      // low is not enough: a foot skims the floor before it lands. It must also travel with the floor.
+      const go = [0, 1].map(k => on[k].map((o, j) => { const a = T[(j + N - 1) % N][k], b = T[(j + 1) % N][k]; return o && Math.abs((b[axis] - a[axis]) * N / 2 * sign + S) < S * .5; })), near = [0, 1].map(k => go[k].map((o, j) => o || go[k][(j + N - 1) % N] && go[k][(j + 1) % N]));
+      return { T, on: near, S };
+    };
+    const gait = [0, .25, .5, .75, 1].map(R => table([[r.walk, 1 - R], [r.run, R]], 2, 1)), side = r.back && [table([[r.back, 1]], 2, -1), table([[r.left, 1]], 0, 1), table([[r.right, 1]], 0, -1)], I = read(() => P.add(r.idle, 0, 1));
+    const W = [1, 0, 0, 0], ways = s => { const b = Math.max(0, -s.lz), d = Math.abs(s.lx), f = Math.max(0, s.lz); if (!side || s.run >= .5) { W[0] = 1; W[1] = W[2] = W[3] = 0; } else { const q = f + b + d || 1; W[0] = f / q; W[1] = b / q; W[2] = s.lx > 0 ? d / q : 0; W[3] = s.lx > 0 ? 0 : d / q; if (!(f + b + d)) W[0] = 1; } return W; };
+    r.metrics.stride = s => { const w = ways(s), g = s.run * 4, i = Math.min(3, Math.floor(g)); let S = w[0] * lerp(gait[i].S, gait[i + 1].S, g - i); if (side) for (let k = 0; k < 3; k++) S += w[k + 1] * side[k].S; return S; };
+    r.metrics.feet = (s, k, o) => {
+      const w = ways(s), f = (((s.phase % 1) + 1) % 1) * N, j = Math.floor(f) % N, j2 = (j + 1) % N, u = f - Math.floor(f), g = s.run * 4, i = Math.min(3, Math.floor(g)); let x = 0, z = 0, on = 0;
+      const mix = (t, q) => { if (q < .001) return; x += lerp(t.T[j][k][0], t.T[j2][k][0], u) * q; z += lerp(t.T[j][k][2], t.T[j2][k][2], u) * q; if (t.on[k][u < .5 ? j : j2]) on += q; };
+      mix(gait[i], w[0] * (1 - g + i)); mix(gait[i + 1], w[0] * (g - i)); if (side) for (let n = 0; n < 3; n++) mix(side[n], w[n + 1]);
+      o.x = lerp(I[k][0], x, s.w); o.z = lerp(I[k][2], z, s.w); o.on = on > .5; return o;
+    };
   }
 }
 
@@ -264,25 +291,40 @@ export class Puppetry {
       if (s.air > .3 && !M.def.fly) { const j = M.pick(/jump/i); if (j) { const c = M.clip(j); this.layer(c, c.dur * .45, s.air); } }
     }
     // actions, poses and moods from the timeline
+    const hold = this.hold ??= [1, 1]; hold[0] = hold[1] = s.raw ? 0 : 1;
     for (const b of e.blocks || []) {
       const x = t - b.t; if (x < 0 || x > b.dur) continue;
       const fi = Math.min(b.type === 'pose' ? .35 : .22, b.dur / 3), fo = b.end ? 0 : fi, w = smooth(x, 0, fi) * (fo ? smooth(b.dur - x, 0, fo) : 1);
       if (b.type === 'act') {
         const c = M.clip(b.clip); if (!c) continue; const full = b.full ?? FULLBODY.test(b.clip);
-        this.layer(c, x * (b.speed || 1), w, full ? w : w * (1 - smooth(s.v, .1, .5)));
+        const wl = full ? w : w * (1 - smooth(s.v, .1, .5)); this.layer(c, x * (b.speed || 1), w, wl); hold[0] *= 1 - wl; hold[1] *= 1 - wl;
         if (/^(Talk|Phone call)/.test(b.clip)) talk = Math.max(talk, w); if (/Laugh|Cheer/.test(b.clip)) { mood = 'happy'; moodK = w; talk = w * .7; } if (/^Cry/.test(b.clip)) { mood = 'sad'; moodK = w; } if (/^(Death|Sleep|Knock)/.test(b.clip)) this.closed = smooth(x, .6, 1.4) * w;
       } else if (b.type === 'mood') { mood = b.mood; moodK = w; }
-      else if (b.type === 'pose') for (const n of this.nodes) { const d = b.rot[n.n]; if (d) n.q.multiply(_q.fromArray(d).slerp(_q2.identity(), 1 - w)); if (n.n === 'Hips' && b.hips) n.p.add(_v.fromArray(b.hips).multiplyScalar(w)); }
+      else if (b.type === 'pose') { for (const k of [0, 1]) if (LEG[k].some(n => b.rot[n])) hold[k] *= 1 - w; for (const n of this.nodes) { const d = b.rot[n.n]; if (d) n.q.multiply(_q.fromArray(d).slerp(_q2.identity(), 1 - w)); if (n.n === 'Hips' && b.hips) n.p.add(_v.fromArray(b.hips).multiplyScalar(w)); } }
     }
     for (const n of this.nodes) { n.o.quaternion.copy(n.q); n.o.position.copy(n.p); n.o.scale.copy(n.s); }
     if (this.human) {
       const sp = this.bone('Spine'), lean = s.leanF * (1 - s.run * .3);
       if (sp) sp.quaternion.multiply(_q.setFromEuler(_e.set(lean, 0, 0)));
+      this.plant(s, hold);
       if (look) this.lookAt(look, 1 - (this.closed || 0));
       this.face(t, mood, moodK, talk);
     }
     this.closed = 0;
     for (const w of this.wheels) { w.o.quaternion.copy(w.q); if (w.front) w.o.quaternion.premultiply(_q.setFromAxisAngle(UP, s.steer)); w.o.quaternion.multiply(_q.setFromEuler(_e.set(s.roll / w.r, 0, 0))); }
+  }
+  // reach each leg from where the animation puts the foot to where it stands on the floor
+  plant(s, hold) {
+    const F = []; let any = 0; for (const k of [0, 1]) { const n = 'f' + k, h = hold[k], x = (s[n + 'x'] || 0) * h, z = (s[n + 'z'] || 0) * h, a = (s[n + 'a'] || 0) * h, y = (s[n + 'h'] || 0) * h; any = Math.max(any, Math.abs(x) + Math.abs(z) + y, Math.abs(a) * .2); F.push([LEG[k].map(b => this.bone(b)), x, y, z, a]); }
+    if (any < .001 || F.some(f => !f[0][0] || !f[0][1] || !f[0][2])) return; this.root.updateWorldMatrix(true, true); let drop = 0;
+    for (const f of F) {
+      const [up, low, foot, toe] = f[0], A = up.getWorldPosition(V()), C = foot.getWorldPosition(V()), T = toe ? toe.getWorldPosition(V()) : C.clone(), q = f[5] = Q().setFromAxisAngle(UP, f[4]);
+      const B = low.getWorldPosition(_v), L = (A.distanceTo(B) + B.distanceTo(C)) * .998, to = f[6] = C.sub(T).applyQuaternion(q).add(T); to.x += f[1]; to.y += f[2]; to.z += f[3];
+      const flat = Math.hypot(to.x - A.x, to.z - A.z), tall = A.y - to.y; if (Math.hypot(flat, tall) > L && flat < L) drop = Math.max(drop, tall - Math.sqrt(L * L - flat * flat));
+    }
+    if (drop > .0005) { const h = this.bone('Hips'), p = h.getWorldPosition(V()); p.y -= Math.min(drop, .14 * (this.root.scale.y || 1)); h.position.copy(h.parent.worldToLocal(p)); h.updateWorldMatrix(false, true); }
+    const knee = V(-1, 0, 0).applyQuaternion(this.root.getWorldQuaternion(_q));
+    for (const f of F) { const [up, low, foot] = f[0]; solveLimb(up, low, foot, f[6], knee); foot.quaternion.copy(foot.parent.getWorldQuaternion(Q()).invert().multiply(foot.getWorldQuaternion(Q()).premultiply(f[5]))); foot.updateWorldMatrix(false, true); }
   }
   lookAt(p, k) {
     const h = this.bone('Head'), n = this.bone('Neck'); this.root.updateWorldMatrix(true, true);
@@ -305,11 +347,11 @@ export class Puppetry {
 
 // ---- posing by hand ----------------------------------------------------------
 // Two-bone IK: turn upper and lower so that `end` reaches the target, keeping the joint's own bend direction.
-export function solveLimb(up, low, end, target) {
+export function solveLimb(up, low, end, target, bend) {
   const A = up.getWorldPosition(V()), B = low.getWorldPosition(V()), C = end.getWorldPosition(V()), endQ = end.getWorldQuaternion(Q());
   const ab = A.distanceTo(B), bc = B.distanceTo(C), at = clamp(A.distanceTo(target), Math.abs(ab - bc) + .01, ab + bc - .004);
   const turn = (bone, q) => { const w = bone.getWorldQuaternion(Q()).premultiply(q); bone.quaternion.copy(bone.parent.getWorldQuaternion(Q()).invert().multiply(w)); bone.updateWorldMatrix(false, true); };
-  let axis = V().crossVectors(C.clone().sub(A), B.clone().sub(A)); if (axis.lengthSq() < 1e-8) axis.set(1, 0, 0).applyQuaternion(up.getWorldQuaternion(Q())); axis.normalize();
+  let axis = V().crossVectors(C.clone().sub(A), B.clone().sub(A)); if (bend) axis.addScaledVector(bend, .04 * ab * bc); if (axis.lengthSq() < 1e-8) axis.set(1, 0, 0).applyQuaternion(up.getWorldQuaternion(Q())); axis.normalize();
   const now = Math.acos(clamp(B.clone().sub(A).normalize().dot(C.clone().sub(A).normalize()), -1, 1)), want = Math.acos(clamp((ab * ab + at * at - bc * bc) / (2 * ab * at), -1, 1));
   turn(up, Q().setFromAxisAngle(axis, want - now));
   const B2 = low.getWorldPosition(V()), C2 = end.getWorldPosition(V()), dir = C.clone().sub(A).normalize().multiplyScalar(at).add(A);
